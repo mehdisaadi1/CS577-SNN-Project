@@ -4,7 +4,7 @@ import torch
 
 def measure_activation_stats(model, loader):
     model.eval()
-    layer_values = [[] for _ in range(8)]
+    layer_values = [[] for _ in range(len(model.hidden_layers))]
 
     with torch.no_grad():
         for images, _ in loader:

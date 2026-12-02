@@ -4,7 +4,7 @@ import torch.nn as nn
 
 
 class SNN(nn.Module):
-    def __init__(self, activation="selu"):
+    def __init__(self, activation="selu", depth=8, width=128):
         super().__init__()
 
         if activation not in ["selu", "elu"]:
@@ -19,9 +19,9 @@ class SNN(nn.Module):
 
         input_dim = 784
 
-        # Eight hidden layers, each with 128 neurons
-        for _ in range(8):
-            layer = nn.Linear(input_dim, 128)
+        # `depth` hidden layers, each with `width` neurons (default: 8 x 128)
+        for _ in range(depth):
+            layer = nn.Linear(input_dim, width)
 
             # Variance = 1 / fan_in
             nn.init.normal_(
@@ -32,15 +32,15 @@ class SNN(nn.Module):
             nn.init.zeros_(layer.bias)
 
             self.hidden_layers.append(layer)
-            input_dim = 128
+            input_dim = width
 
         # Output layer for MNIST (10 classes)
-        self.output_layer = nn.Linear(128, 10)
+        self.output_layer = nn.Linear(width, 10)
 
         nn.init.normal_(
             self.output_layer.weight,
             mean=0.0,
-            std=(1 / 128) ** 0.5
+            std=(1 / width) ** 0.5
         )
         nn.init.zeros_(self.output_layer.bias)
 

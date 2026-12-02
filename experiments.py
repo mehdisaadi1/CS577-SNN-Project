@@ -6,8 +6,10 @@ updates. For a given seed, both activations start from the *same*
 initial weights and see the *same* mini-batch order.
 
 Usage:
-    python experiments.py            # 2 activations x 3 seeds
-    python experiments.py --pilot    # 1 epoch per config, timing check
+    python experiments.py                  # 8 x 128 model, 2 activations x 3 seeds
+    python experiments.py --pilot          # 1 epoch per config, timing check
+    python experiments.py --sweep          # all models in SWEEP -> results/sweep/
+    python experiments.py --sweep --pilot  # timing check for the sweep
 """
 
 import argparse
@@ -20,6 +22,7 @@ import torch.nn.functional as F
 
 from activation_stats import measure_activation_stats
 from data import make_loaders
+from diagnostics import diagnose
 from model import SNN
 
 CONFIG = {
@@ -29,9 +32,15 @@ CONFIG = {
     "optimizer": "sgd",
     "seeds": [0, 1, 2],
     "activations": ["selu", "elu"],
+    "depth": 8,
+    "width": 128,
 }
 
 RESULTS_DIR = "results/runs"
+
+# Other models: vary depth at width 128, and width at depth 8.
+SWEEP = [(4, 128), (8, 128), (16, 128), (32, 128), (8, 64), (8, 512)]
+SWEEP_DIR = "results/sweep"
 
 
 def evaluate(model, loader):
@@ -64,12 +73,14 @@ def snapshot(model, val_loader, epoch, train_loss, n_updates, epoch_time):
     }
 
 
-def run(activation, seed, config):
+def run(activation, seed, config, verbose=True):
     train_loader, val_loader = make_loaders(config["batch_size"], seed)
+    x_val = val_loader.dataset.tensors[0]
 
     # Same seed -> same initial weights for SELU and ELU.
     torch.manual_seed(seed)
-    model = SNN(activation=activation)
+    model = SNN(activation=activation, depth=config["depth"],
+                width=config["width"])
 
     if config["optimizer"] == "sgd":
         opt = torch.optim.SGD(model.parameters(), lr=config["lr"])
@@ -77,6 +88,7 @@ def run(activation, seed, config):
         opt = torch.optim.Adam(model.parameters(), lr=config["lr"])
 
     history = [snapshot(model, val_loader, 0, None, 0, 0.0)]
+    diag_init = diagnose(model, x_val)
     n_updates = 0
 
     for epoch in range(1, config["epochs"] + 1):
@@ -98,9 +110,10 @@ def run(activation, seed, config):
                      n_updates, epoch_time)
         )
         h = history[-1]
-        print(f"  [{activation} seed={seed}] epoch {epoch:2d} | "
-              f"train {h['train_loss']:.4f} | val {h['val_loss']:.4f} | "
-              f"acc {100 * h['val_acc']:.2f}% | D {h['D']:.4f}")
+        if verbose:
+            print(f"  [{activation} seed={seed}] epoch {epoch:2d} | "
+                  f"train {h['train_loss']:.4f} | val {h['val_loss']:.4f} | "
+                  f"acc {100 * h['val_acc']:.2f}% | D {h['D']:.4f}")
 
     return {
         "activation": activation,
@@ -108,6 +121,7 @@ def run(activation, seed, config):
         "config": {k: v for k, v in config.items()
                    if k not in ("seeds", "activations")},
         "history": history,
+        "diagnostics": {"init": diag_init, "final": diagnose(model, x_val)},
     }
 
 
@@ -116,32 +130,47 @@ def main():
     parser.add_argument("--pilot", action="store_true",
                         help="1 epoch per config, results not saved")
     parser.add_argument("--epochs", type=int, default=None)
+    parser.add_argument("--sweep", action="store_true",
+                        help="run every (depth, width) in SWEEP")
     args = parser.parse_args()
 
-    config = dict(CONFIG)
+    base = dict(CONFIG)
     if args.epochs is not None:
-        config["epochs"] = args.epochs
+        base["epochs"] = args.epochs
     if args.pilot:
-        config["epochs"] = 1
+        base["epochs"] = 1
 
-    os.makedirs(RESULTS_DIR, exist_ok=True)
+    if args.sweep:
+        jobs = [(d, w, os.path.join(SWEEP_DIR, f"d{d}_w{w}"))
+                for d, w in SWEEP]
+    else:
+        jobs = [(base["depth"], base["width"], RESULTS_DIR)]
+
     t_start = time.perf_counter()
 
-    for activation in config["activations"]:
-        for seed in config["seeds"]:
-            t0 = time.perf_counter()
-            result = run(activation, seed, config)
-            elapsed = time.perf_counter() - t0
-            result["wall_time_s"] = elapsed
-            print(f"{activation} seed={seed}: {elapsed:.1f}s, "
-                  f"D init={result['history'][0]['D']:.4f} -> "
-                  f"final={result['history'][-1]['D']:.4f}")
+    for depth, width, out_dir in jobs:
+        config = dict(base, depth=depth, width=width)
+        os.makedirs(out_dir, exist_ok=True)
+        for activation in config["activations"]:
+            for seed in config["seeds"]:
+                path = os.path.join(out_dir, f"{activation}_seed{seed}.json")
+                if args.sweep and not args.pilot and os.path.exists(path):
+                    print(f"skip {path} (already done)")
+                    continue
 
-            if not args.pilot:
-                path = os.path.join(RESULTS_DIR,
-                                    f"{activation}_seed{seed}.json")
-                with open(path, "w") as f:
-                    json.dump(result, f, indent=1)
+                t0 = time.perf_counter()
+                result = run(activation, seed, config,
+                             verbose=not args.sweep)
+                elapsed = time.perf_counter() - t0
+                result["wall_time_s"] = elapsed
+                h0, h1 = result["history"][0], result["history"][-1]
+                print(f"{depth}x{width} {activation} seed={seed}: "
+                      f"{elapsed:.1f}s | D {h0['D']:.3f} -> {h1['D']:.3f} | "
+                      f"acc {100 * h1['val_acc']:.2f}%")
+
+                if not args.pilot:
+                    with open(path, "w") as f:
+                        json.dump(result, f, indent=1)
 
     print(f"Total: {time.perf_counter() - t_start:.1f}s")
 

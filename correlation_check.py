@@ -14,23 +14,9 @@ import torch
 import torch.nn.functional as F
 
 from data import make_loaders
+from diagnostics import variance_ratios
 from experiments import CONFIG
 from model import SNN
-
-
-def variance_ratios(model, x):
-    ratios = []
-    x = x.reshape(len(x), 784)
-    with torch.no_grad():
-        for layer in model.hidden_layers:
-            xc = x - x.mean(dim=0)
-            cov = xc.T @ xc / len(x)              # (fan_in, fan_in)
-            W = layer.weight                       # (128, fan_in)
-            actual = ((W @ cov) * W).sum(dim=1)    # w_k^T Cov w_k
-            indep = (W ** 2 * torch.diag(cov)).sum(dim=1)
-            ratios.append((actual / indep).mean().item())
-            x = model.activation(layer(x))
-    return ratios
 
 
 def main(activation="selu", seed=0):
